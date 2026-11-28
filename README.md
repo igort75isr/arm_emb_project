@@ -30,6 +30,20 @@ make BOARD=beaglebone CROSS_COMPILE=arm-linux-gnueabihf-
 The local executable is `build/local/parking-server`. Local and cross-compiled
 objects are kept in separate build directories. Run `make clean` to remove both.
 
+Run the local integration scenarios with:
+
+```sh
+make ut
+```
+
+This builds a separate `build/local-ut/parking-server` with `LOCAL_UT` record
+support enabled, then runs the Python tests under `test/`. The tests stop any
+running instance of that same executable before starting an isolated server
+instance for each scenario. Test records are written as JSON Lines to a
+temporary file per scenario; when running the UT build manually, the default
+record path is `build/local-ut/ut_records.jsonl`. Set
+`LOCAL_UT_RECORD_FILE` to override it.
+
 ## Run and test locally
 
 Start the server (use `Ctrl+C` to stop it):

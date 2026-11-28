@@ -19,6 +19,7 @@
 #define DEFAULT_PORT 5000
 #define MAX_EVENTS 64
 #define MAX_CLIENTS 1024
+/* Temporary in-memory session capacity until persistence is moved to SQL. */
 #define MAX_DEVICES 10000
 #define INPUT_SIZE 2048
 #define OUTPUT_SIZE 4096
@@ -75,6 +76,67 @@ static bool queue_response(ClientConnection *client, const char *response)
     memcpy(client->output + client->output_length, response, response_length);
     client->output_length += response_length;
     return true;
+}
+
+static bool record_event(const char *event, const ClientConnection *client,
+                         const char *code, double latitude, double longitude,
+                         long duration_seconds)
+{
+#ifdef LOCAL_UT
+    const char *path = getenv("LOCAL_UT_RECORD_FILE");
+    if (path == NULL || *path == '\0') {
+        path = "build/local-ut/ut_records.jsonl";
+    }
+
+    FILE *records = fopen(path, "a");
+    if (records == NULL) {
+        perror("open LOCAL_UT record file");
+        return false;
+    }
+
+    int result;
+    if (strcmp(event, "start") == 0) {
+        result = fprintf(records,
+                         "{\"event\":\"start\",\"client\":\"%s\","
+                         "\"latitude\":%.6f,\"longitude\":%.6f}\n",
+                         client->client_ip, latitude, longitude);
+    } else if (strcmp(event, "end") == 0) {
+        result = fprintf(records,
+                         "{\"event\":\"end\",\"client\":\"%s\","
+                         "\"duration_sec\":%ld}\n",
+                         client->client_ip, duration_seconds);
+    } else {
+        result = fprintf(records,
+                         "{\"event\":\"error\",\"client\":\"%s\","
+                         "\"code\":\"%s\"}\n",
+                         client->client_ip, code);
+    }
+
+    if (result < 0 || fflush(records) == EOF) {
+        perror("write LOCAL_UT record file");
+        (void)fclose(records);
+        return false;
+    }
+    if (fclose(records) == EOF) {
+        perror("close LOCAL_UT record file");
+        return false;
+    }
+#else
+    (void)event;
+    (void)client;
+    (void)code;
+    (void)latitude;
+    (void)longitude;
+    (void)duration_seconds;
+#endif
+    return true;
+}
+
+static bool queue_error(ClientConnection *client, const char *code,
+                        const char *response)
+{
+    return record_event("error", client, code, 0.0, 0.0, 0) &&
+           queue_response(client, response);
 }
 
 static int update_client_events(int epoll_fd, const ClientConnection *client)
@@ -177,21 +239,24 @@ static bool process_request(ClientConnection *client, char *request)
         double latitude;
         double longitude;
         if (!parse_start_coordinates(arguments, &latitude, &longitude)) {
-            return queue_response(client,
+            return queue_error(client, "INVALID_START",
                 "ERROR INVALID_START Expected: START <latitude> <longitude>\n");
         }
 
         if (find_session(client->client_ip) != NULL) {
-            return queue_response(client, "ERROR PARKING_ALREADY_STARTED\n");
+            return queue_error(client, "PARKING_ALREADY_STARTED",
+                               "ERROR PARKING_ALREADY_STARTED\n");
         }
 
         ParkingSession *session = allocate_session();
         if (session == NULL) {
-            return queue_response(client, "ERROR SERVER_SESSION_CAPACITY\n");
+            return queue_error(client, "SERVER_SESSION_CAPACITY",
+                               "ERROR SERVER_SESSION_CAPACITY\n");
         }
 
         if (clock_gettime(CLOCK_MONOTONIC, &session->started_at) == -1) {
-            return queue_response(client, "ERROR SERVER_CLOCK_FAILURE\n");
+            return queue_error(client, "SERVER_CLOCK_FAILURE",
+                               "ERROR SERVER_CLOCK_FAILURE\n");
         }
 
         session->active = true;
@@ -205,22 +270,29 @@ static bool process_request(ClientConnection *client, char *request)
                        latitude, longitude);
         printf("[START] client=%s lat=%.6f lon=%.6f\n",
                client->client_ip, latitude, longitude);
+        if (!record_event("start", client, NULL, latitude, longitude, 0)) {
+            memset(session, 0, sizeof(*session));
+            return false;
+        }
         return queue_response(client, response);
     }
 
     if (strcasecmp(line, "END") == 0) {
         if (*arguments != '\0') {
-            return queue_response(client, "ERROR INVALID_END Expected: END\n");
+            return queue_error(client, "INVALID_END",
+                               "ERROR INVALID_END Expected: END\n");
         }
 
         ParkingSession *session = find_session(client->client_ip);
         if (session == NULL) {
-            return queue_response(client, "ERROR NO_ACTIVE_PARKING\n");
+            return queue_error(client, "NO_ACTIVE_PARKING",
+                               "ERROR NO_ACTIVE_PARKING\n");
         }
 
         struct timespec ended_at;
         if (clock_gettime(CLOCK_MONOTONIC, &ended_at) == -1) {
-            return queue_response(client, "ERROR SERVER_CLOCK_FAILURE\n");
+            return queue_error(client, "SERVER_CLOCK_FAILURE",
+                               "ERROR SERVER_CLOCK_FAILURE\n");
         }
 
         double elapsed = (double)(ended_at.tv_sec - session->started_at.tv_sec) +
@@ -233,6 +305,9 @@ static bool process_request(ClientConnection *client, char *request)
         long duration_seconds = (long)elapsed;
         printf("[END] client=%s duration_sec=%ld\n",
                client->client_ip, duration_seconds);
+        if (!record_event("end", client, NULL, 0.0, 0.0, duration_seconds)) {
+            return false;
+        }
         memset(session, 0, sizeof(*session));
 
         (void)snprintf(response, sizeof(response),
@@ -242,7 +317,7 @@ static bool process_request(ClientConnection *client, char *request)
         return queue_response(client, response);
     }
 
-    return queue_response(client,
+    return queue_error(client, "UNKNOWN_COMMAND",
         "ERROR UNKNOWN_COMMAND Use START <latitude> <longitude> or END\n");
 }
 
@@ -275,7 +350,10 @@ static bool read_from_client(ClientConnection *client)
 {
     for (;;) {
         if (client->input_length == sizeof(client->input) - 1) {
-            (void)queue_response(client, "ERROR REQUEST_TOO_LONG\n");
+            if (!queue_error(client, "REQUEST_TOO_LONG",
+                             "ERROR REQUEST_TOO_LONG\n")) {
+                return false;
+            }
             client->close_after_write = true;
             return true;
         }
