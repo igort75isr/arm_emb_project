@@ -193,18 +193,23 @@ class SystemHarness(ServerHarness):
         super().start_processes(environment)
 
     def start_database(self):
-        started = self._count_database_starts()
         self.database = subprocess.Popen(
             [self.build / "parking-db", "-c", self.config],
             stdout=self._log,
             stderr=subprocess.STDOUT,
         )
-        wait_until(lambda: self._count_database_starts() > started, "database start")
+        wait_until(self._database_is_ready, "database start")
 
-    def _count_database_starts(self):
-        if not self.database_log.exists():
-            return 0
-        return self.database_log.read_text().count("database started")
+    def _database_is_ready(self):
+        """The process writes its id to the pid file and creates the tables."""
+        pid_file = self.directory / "parking-db.pid"
+        if not pid_file.exists() or pid_file.read_text() != f"{self.database.pid}\n":
+            return False
+        try:
+            self.query("SELECT 1 FROM price_updates")
+        except sqlite3.OperationalError:
+            return False
+        return True
 
     def stop_database(self):
         if self.database is not None and self.database.poll() is None:
