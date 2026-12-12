@@ -10,13 +10,19 @@
 
 #include "request_parser.hpp"
 #include "session_table.hpp"
+#include "shared_memory.hpp"
 
 namespace parking {
 
 /** Turns each request line into a reply. It does not know about sockets. */
 class RequestHandler {
 public:
-    RequestHandler();
+    /**
+     * @param memory Source of the parking lots and receiver of the parking events;
+     *        must outlive the handler.
+     * @param currency Currency name shown in replies.
+     */
+    RequestHandler(SharedMemory &memory, std::string currency);
 
     /**
      * @brief Handles one request line.
@@ -35,7 +41,13 @@ private:
     std::optional<std::string> reject(const std::string &client, const std::string &code,
                                       const std::string &hint = "");
 
+    std::optional<ParkingLot> lot_at(double latitude, double longitude) const;
+    int64_t next_session_id();
+
+    SharedMemory &memory_;
+    std::string currency_;
     SessionTable sessions_;
+    int64_t last_session_id_;
 };
 
 }  // namespace parking

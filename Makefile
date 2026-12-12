@@ -1,5 +1,5 @@
 # Builds every part of the parking system. Each part has its own Makefile.
-PARTS := common src
+PARTS := common src db
 
 .PHONY: all local beaglebone ut clean
 

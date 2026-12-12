@@ -9,13 +9,14 @@
 #include <string>
 #include <unordered_map>
 
+#include "parking_event.hpp"
+
 namespace parking {
 
 /** One vehicle that is currently parked. */
 struct ParkingSession {
-    double latitude = 0.0;
-    double longitude = 0.0;
-    std::chrono::steady_clock::time_point started_at;
+    ParkingEvent start;                               /**< The event that began it. */
+    std::chrono::steady_clock::time_point started_at; /**< Not affected by clock changes. */
 };
 
 /** Holds at most one active session for each customer. */

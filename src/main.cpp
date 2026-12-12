@@ -4,19 +4,26 @@
  */
 #include <unistd.h>
 
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #include "config.h"
 #include "logger.h"
+#include "price_file.hpp"
 #include "request_handler.hpp"
+#include "shared_memory.hpp"
 #include "stop_signal.hpp"
 #include "tcp_server.hpp"
 
 namespace {
+
+constexpr std::chrono::milliseconds kDrainPollInterval{20};
 
 /**
  * @brief Loads the CONFIG file and applies the command line.
@@ -53,6 +60,47 @@ ParkingConfig load_settings(int argc, char **argv)
     return config;
 }
 
+/**
+ * @brief Waits until the database has read all events, then removes the memory.
+ *
+ * Without a running database, or after the timeout, the memory stays so that the
+ * events are stored later.
+ */
+void release_shared_memory(const parking::SharedMemory &memory,
+                           std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (memory.event_count() > 0 && memory.database_running() &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(kDrainPollInterval);
+    }
+    const size_t waiting = memory.event_count();
+    if (waiting == 0) {
+        memory.remove();
+    } else {
+        parking_log(PARKING_LOG_WARNING,
+                    "parking events wait in shared memory for the database count=%zu",
+                    waiting);
+    }
+}
+
+void serve(const ParkingConfig &config)
+{
+    const parking::StopSignal stop_signal;
+    parking::SharedMemory memory = parking::SharedMemory::create(
+        config.shm_name, static_cast<size_t>(config.shm_size_bytes),
+        static_cast<uint32_t>(config.max_lots));
+    memory.set_lots(parking::load_price_file(config.prices_file));
+    parking::RequestHandler handler(memory, config.currency);
+    parking::TcpServer server(static_cast<uint16_t>(config.port), handler,
+                              stop_signal.fd());
+    parking_log(PARKING_LOG_INFO, "server started port=%d", config.port);
+    server.run();
+    release_shared_memory(memory,
+                          std::chrono::milliseconds(config.shutdown_timeout_ms));
+    parking_log(PARKING_LOG_INFO, "server stopped");
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -72,13 +120,7 @@ int main(int argc, char **argv)
 
     int exit_code = EXIT_SUCCESS;
     try {
-        const parking::StopSignal stop_signal;
-        parking::RequestHandler handler;
-        parking::TcpServer server(static_cast<uint16_t>(config.port), handler,
-                                  stop_signal.fd());
-        parking_log(PARKING_LOG_INFO, "server started port=%d", config.port);
-        server.run();
-        parking_log(PARKING_LOG_INFO, "server stopped");
+        serve(config);
     } catch (const std::exception &error) {
         parking_log(PARKING_LOG_ERROR, "server failed: %s", error.what());
         exit_code = EXIT_FAILURE;
