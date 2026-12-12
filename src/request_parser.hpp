@@ -21,8 +21,8 @@ struct Request {
 /**
  * @brief Parses a request line without its newline.
  *
- * Accepted lines are `START <latitude> <longitude>` (a comma may separate the
- * coordinates) and `END`. Commands are not case sensitive.
+ * Accepted lines are `START <latitude> <longitude>` (whitespace, one comma, or
+ * both separate the coordinates) and `END`. Commands are not case sensitive.
  *
  * @param line Text received from the client.
  * @return The request, or one of the invalid types.

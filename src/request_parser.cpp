@@ -6,6 +6,7 @@
 
 #include <strings.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
@@ -16,7 +17,6 @@ namespace {
 constexpr double kMaxLatitude = 90.0;
 constexpr double kMaxLongitude = 180.0;
 constexpr const char *kWhitespace = " \t\n\v\f\r";
-constexpr const char *kCoordinateSeparators = " \t\n\v\f\r,";
 
 std::string trim(const std::string &text)
 {
@@ -41,14 +41,22 @@ bool parse_number(const std::string &text, size_t &offset, double &value)
     return true;
 }
 
+/** Moves the offset behind whitespace, one comma, or both. */
+bool skip_separator(const std::string &text, size_t &offset)
+{
+    const size_t begin = offset;
+    offset = std::min(text.find_first_not_of(kWhitespace, offset), text.size());
+    if (offset < text.size() && text[offset] == ',') {
+        offset++;
+    }
+    return offset > begin;  // strtod() skips whitespace after the comma.
+}
+
 bool parse_coordinates(const std::string &text, Request &request)
 {
     size_t offset = 0;
-    if (!parse_number(text, offset, request.latitude)) {
-        return false;
-    }
-    offset = text.find_first_not_of(kCoordinateSeparators, offset);
-    if (offset == std::string::npos ||
+    if (!parse_number(text, offset, request.latitude) ||
+        !skip_separator(text, offset) ||
         !parse_number(text, offset, request.longitude)) {
         return false;
     }
