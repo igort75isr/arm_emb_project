@@ -163,6 +163,30 @@ TEST(database_stores_one_row_per_session)
     CHECK(query(path, kCustomerRow) == completed);
 }
 
+TEST(database_never_changes_the_session_of_another_customer)
+{
+    TemporaryDirectory directory;
+    const std::string path = directory.file("parking.db");
+    Database database(path);
+    database.store({event(EventType::Start, 7)});
+    const std::string active = query(path, kCustomerRow);
+
+    ParkingEvent other = event(EventType::End, 7);
+    std::strcpy(other.customer_id, "10.0.0.2");
+    database.store({other});
+    other = event(EventType::End, 7);
+    other.started_at_ms += 1000;
+    database.store({other});
+    CHECK(query(path, kCustomerRow) == active);
+
+    database.store({event(EventType::End, 7)});
+    const std::string completed = query(path, kCustomerRow);
+    other = event(EventType::End, 7);
+    other.fee = 999;
+    database.store({other});
+    CHECK(query(path, kCustomerRow) == completed);
+}
+
 TEST(database_interrupts_only_old_active_sessions)
 {
     TemporaryDirectory directory;

@@ -19,7 +19,10 @@ current user:
 ./scripts/start.sh
 ```
 
-Stop them with `./scripts/stop.sh`. With `--remove` it also removes the services.
+To start them at every boot of the computer too, use `./scripts/start.sh --boot`.
+
+Stop them with `./scripts/stop.sh`. With `--remove` it also removes the services, so
+they do not start at boot anymore.
 
 To run the programs in two terminals instead, build with `make` and start
 `build/local/parking-db` and `build/local/parking-server`. Ctrl+C stops them.
@@ -102,9 +105,14 @@ stores the events. The server never waits for SQLite.
 The server owns the shared memory. At shutdown it waits for the database to read the
 queue, then removes the memory. If the database is not running, the memory stays until
 the events are stored or the computer restarts. A robust process-shared mutex protects
-it. At startup the server loads `var/prices.csv`, so it can work before the database.
+it. Every change becomes visible with one write after the new data is complete, so a
+process that dies halfway leaves the previous state. At startup the server loads
+`var/prices.csv`, so it can work before the database.
 
 ### Database
+
+`var/next_session_id` holds the next free session id, so ids always increase, also when
+the clock is set back. Do not delete this file while you keep the database.
 
 `var/parking.db` is an SQLite file. Only the database process writes to it.
 
@@ -139,11 +147,13 @@ Requests and replies are single lines of text that end with a newline.
 | `START <latitude> <longitude>` | `OK PARKING_STARTED lat=32.077900 lon=34.774100` |
 | `END` | `OK PARKING_ENDED duration_sec=125 price=0.75 currency=ILS` |
 
+Spaces, one comma, or both separate the coordinates.
+
 | Error reply | Reason |
 | --- | --- |
 | `ERROR INVALID_START`, `ERROR INVALID_END` | The arguments are wrong |
 | `ERROR UNKNOWN_COMMAND` | The command does not exist |
-| `ERROR REQUEST_TOO_LONG` | The line is longer than 2046 bytes; the connection closes |
+| `ERROR REQUEST_TOO_LONG` | The line is longer than 2046 bytes; the connection closes within about 2 seconds |
 | `ERROR NO_PARKING_LOT` | No parking lot contains the position |
 | `ERROR PARKING_ALREADY_STARTED` | The customer already has an active session |
 | `ERROR NO_ACTIVE_PARKING` | The customer has no active session |

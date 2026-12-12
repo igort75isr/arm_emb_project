@@ -49,7 +49,12 @@ public:
     /** @return All parking lots, ordered by city and name. */
     std::vector<ParkingLot> lots() const;
 
-    /** Stores events in one transaction. Storing an event again changes nothing. */
+    /**
+     * @brief Stores events in one transaction.
+     *
+     * Storing an event again changes nothing. An end event never changes a completed
+     * session or a session of another customer; such a conflict is logged.
+     */
     void store(const std::vector<ParkingEvent> &events);
 
     /**
@@ -63,6 +68,8 @@ private:
     struct Closer {
         void operator()(sqlite3 *connection) const { sqlite3_close(connection); }
     };
+
+    void store_event(const ParkingEvent &event);
 
     /** @return The reason why the change is not possible, or an empty text. */
     std::string change_lot(const PriceUpdate &update, int max_lots);

@@ -4,7 +4,6 @@
  */
 #include "request_handler.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <iomanip>
@@ -21,7 +20,6 @@ namespace {
 
 constexpr size_t kMaxSessions = 10000;
 constexpr int kCoordinateDecimals = 6;
-constexpr int64_t kSessionIdsPerMs = 1000;
 
 template <size_t Size>
 void copy_text(char (&target)[Size], const std::string &text)
@@ -31,19 +29,12 @@ void copy_text(char (&target)[Size], const std::string &text)
 
 }  // namespace
 
-RequestHandler::RequestHandler(SharedMemory &memory, std::string currency)
-    : memory_(memory), currency_(std::move(currency)), sessions_(kMaxSessions),
-      last_session_id_(parking_now_ms() * kSessionIdsPerMs)
+RequestHandler::RequestHandler(SharedMemory &memory, SessionIdSource &session_ids,
+                               std::string currency)
+    : memory_(memory), session_ids_(session_ids), currency_(std::move(currency)),
+      sessions_(kMaxSessions)
 {
-    memory_.set_server_start_id(last_session_id_);
-}
-
-/** Uses the clock, so that ids stay unique after a server restart. */
-int64_t RequestHandler::next_session_id()
-{
-    last_session_id_ =
-        std::max(last_session_id_ + 1, parking_now_ms() * kSessionIdsPerMs);
-    return last_session_id_;
+    memory_.set_server_start_id(session_ids_.peek());
 }
 
 std::optional<ParkingLot> RequestHandler::lot_at(double latitude, double longitude) const
@@ -100,7 +91,7 @@ std::optional<std::string> RequestHandler::start(const std::string &client,
     ParkingSession session{};
     ParkingEvent &event = session.start;
     event.type = EventType::Start;
-    event.session_id = next_session_id();
+    event.session_id = session_ids_.take();
     copy_text(event.customer_id, client);
     event.latitude = request.latitude;
     event.longitude = request.longitude;

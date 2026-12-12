@@ -7,6 +7,7 @@
 #include <array>
 #include <optional>
 
+#include "logger.h"
 #include "utc_time.h"
 
 namespace parking {
@@ -213,31 +214,53 @@ void Database::store(const std::vector<ParkingEvent> &events)
 {
     Transaction transaction(connection_.get());
     for (const ParkingEvent &event : events) {
-        const bool ended = event.type == EventType::End;
-        // A start event never changes a row, so a repeated one cannot reopen a
-        // completed session.
-        Statement(connection_.get(),
-                  "INSERT INTO customer_data (session_id, customer_id, latitude, "
-                  "longitude, city, lot_name, price_per_minute, started_at, ended_at, "
-                  "duration_sec, fee, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                  "ON CONFLICT (session_id) DO UPDATE SET ended_at = excluded.ended_at, "
-                  "duration_sec = excluded.duration_sec, fee = excluded.fee, "
-                  "status = excluded.status WHERE excluded.status = 'COMPLETED'")
-            .bind(event.session_id)
-            .bind(std::string(event.customer_id))
-            .bind(event.latitude)
-            .bind(event.longitude)
-            .bind(std::string(event.city))
-            .bind(std::string(event.lot_name))
-            .bind(event.price_per_minute)
-            .bind(utc_text(event.started_at_ms))
-            .bind(when(ended, utc_text(event.ended_at_ms)))
-            .bind(when(ended, event.duration_sec))
-            .bind(when(ended, event.fee))
-            .bind(std::string(ended ? "COMPLETED" : "ACTIVE"))
-            .step();
+        store_event(event);
     }
     transaction.commit();
+}
+
+void Database::store_event(const ParkingEvent &event)
+{
+    const bool ended = event.type == EventType::End;
+    const std::string customer = event.customer_id;
+    const std::string started_at = utc_text(event.started_at_ms);
+    // A start event never changes a row, so a repeated one cannot reopen a completed
+    // session.
+    Statement(connection_.get(),
+              "INSERT INTO customer_data (session_id, customer_id, latitude, longitude, "
+              "city, lot_name, price_per_minute, started_at, ended_at, duration_sec, "
+              "fee, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+              "ON CONFLICT (session_id) DO UPDATE SET ended_at = excluded.ended_at, "
+              "duration_sec = excluded.duration_sec, fee = excluded.fee, "
+              "status = excluded.status WHERE excluded.status = 'COMPLETED' "
+              "AND customer_data.status <> 'COMPLETED' "
+              "AND customer_data.customer_id = excluded.customer_id "
+              "AND customer_data.started_at = excluded.started_at")
+        .bind(event.session_id)
+        .bind(customer)
+        .bind(event.latitude)
+        .bind(event.longitude)
+        .bind(std::string(event.city))
+        .bind(std::string(event.lot_name))
+        .bind(event.price_per_minute)
+        .bind(started_at)
+        .bind(when(ended, utc_text(event.ended_at_ms)))
+        .bind(when(ended, event.duration_sec))
+        .bind(when(ended, event.fee))
+        .bind(std::string(ended ? "COMPLETED" : "ACTIVE"))
+        .step();
+
+    if (!Statement(connection_.get(), "SELECT 1 FROM customer_data WHERE session_id = ? "
+                                      "AND customer_id = ? AND started_at = ?")
+             .bind(event.session_id)
+             .bind(customer)
+             .bind(started_at)
+             .step()) {
+        parking_log(PARKING_LOG_ERROR,
+                    "parking event not stored, session id belongs to another session "
+                    "session=%lld client=%s",
+                    static_cast<long long>(event.session_id), event.customer_id);
+    }
 }
 
 int Database::interrupt_sessions_before(int64_t session_id)

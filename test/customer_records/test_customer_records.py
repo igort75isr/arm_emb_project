@@ -100,6 +100,27 @@ class CustomerRecordsTest(unittest.TestCase):
             self.assertTrue(system.request(INSIDE).startswith("OK"))
             self.wait_for_status(system, "INTERRUPTED", "ACTIVE")
 
+    def test_restart_after_clock_rollback_interrupts_old_sessions(self):
+        with SystemHarness() as system:
+            system.add_lot()
+            # As if earlier sessions were numbered while the clock was far ahead.
+            system.stop()
+            ahead = 4_000_000_000_000_000
+            (system.directory / "next_session_id").write_text(f"{ahead}\n")
+            system.start_server()
+            system.request(INSIDE)
+            self.wait_for_status(system, "ACTIVE")
+            system.process.kill()
+            system.process.wait()
+            system.start_server()
+            self.wait_for_status(system, "INTERRUPTED")
+            system.request(INSIDE)
+            self.wait_for_status(system, "INTERRUPTED", "ACTIVE")
+            ids = [row[0] for row in system.query(
+                "SELECT session_id FROM customer_data ORDER BY rowid")]
+            self.assertEqual(ids[0], ahead)
+            self.assertGreater(ids[1], ahead)
+
     def test_full_queue_is_reported_and_keeps_the_session(self):
         # This memory has room for only a few events.
         config = "shm_size_bytes = 4096\nmax_lots = 4\n"

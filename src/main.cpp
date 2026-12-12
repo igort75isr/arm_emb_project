@@ -17,12 +17,16 @@
 #include "logger.h"
 #include "price_file.hpp"
 #include "request_handler.hpp"
+#include "session_id_source.hpp"
 #include "shared_memory.hpp"
 #include "stop_signal.hpp"
 #include "tcp_server.hpp"
+#include "utc_time.h"
 
 namespace {
 
+/** Keeps new ids above those of versions that used microseconds as ids. */
+constexpr int64_t kFirstIdsPerMs = 1000;
 constexpr std::chrono::milliseconds kDrainPollInterval{20};
 
 /**
@@ -91,7 +95,10 @@ void serve(const ParkingConfig &config)
         config.shm_name, static_cast<size_t>(config.shm_size_bytes),
         static_cast<uint32_t>(config.max_lots));
     memory.set_lots(parking::load_price_file(config.prices_file));
-    parking::RequestHandler handler(memory, config.currency);
+    // The clock only gives the very first id; later ids continue from the file.
+    parking::SessionIdSource session_ids(config.session_id_file,
+                                         parking_now_ms() * kFirstIdsPerMs);
+    parking::RequestHandler handler(memory, session_ids, config.currency);
     parking::TcpServer server(static_cast<uint16_t>(config.port), handler,
                               stop_signal.fd());
     parking_log(PARKING_LOG_INFO, "server started port=%d", config.port);

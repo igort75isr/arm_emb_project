@@ -9,6 +9,7 @@
 #include <string>
 
 #include "request_parser.hpp"
+#include "session_id_source.hpp"
 #include "session_table.hpp"
 #include "shared_memory.hpp"
 
@@ -20,9 +21,11 @@ public:
     /**
      * @param memory Source of the parking lots and receiver of the parking events;
      *        must outlive the handler.
+     * @param session_ids Source of the session ids; must outlive the handler.
      * @param currency Currency name shown in replies.
      */
-    RequestHandler(SharedMemory &memory, std::string currency);
+    RequestHandler(SharedMemory &memory, SessionIdSource &session_ids,
+                   std::string currency);
 
     /**
      * @brief Handles one request line.
@@ -42,12 +45,11 @@ private:
                                       const std::string &hint = "");
 
     std::optional<ParkingLot> lot_at(double latitude, double longitude) const;
-    int64_t next_session_id();
 
     SharedMemory &memory_;
+    SessionIdSource &session_ids_;
     std::string currency_;
     SessionTable sessions_;
-    int64_t last_session_id_;
 };
 
 }  // namespace parking

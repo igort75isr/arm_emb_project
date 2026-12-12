@@ -200,6 +200,7 @@ static bool complete_paths(const char *path, ParkingConfig *config)
            join_path(config->update_file, config->data_dir, "price_updates.csv") &&
            join_path(config->prices_file, config->data_dir, "prices.csv") &&
            join_path(config->pid_file, config->data_dir, "parking-db.pid") &&
+           join_path(config->session_id_file, config->data_dir, "next_session_id") &&
            make_directory(config->data_dir) && make_directory(config->log_dir);
 }
 

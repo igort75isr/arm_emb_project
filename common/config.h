@@ -40,6 +40,7 @@ typedef struct {
     char update_file[PATH_MAX]; /**< data_dir/price_updates.csv */
     char prices_file[PATH_MAX]; /**< data_dir/prices.csv */
     char pid_file[PATH_MAX];    /**< data_dir/parking-db.pid */
+    char session_id_file[PATH_MAX]; /**< data_dir/next_session_id */
 } ParkingConfig;
 
 /**
