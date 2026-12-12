@@ -3,7 +3,7 @@ import itertools
 import json
 import os
 from pathlib import Path
-import signal
+import random
 import socket
 import sqlite3
 import subprocess
@@ -11,41 +11,21 @@ import tempfile
 import time
 
 
-def _process_executable(pid):
-    try:
-        return Path(f"/proc/{pid}/exe").resolve(strict=True)
-    except (FileNotFoundError, PermissionError, OSError):
-        return None
+def free_port():
+    """Finds a free port that the system does not give to outgoing connections.
 
-
-def _is_stopped(pid):
-    try:
-        status = Path(f"/proc/{pid}/stat").read_text()
-    except (FileNotFoundError, PermissionError, OSError):
-        return True
-    return status[status.rfind(")") + 2] == "Z"
-
-
-def stop_existing_server(binary):
-    executable = Path(binary).resolve(strict=True)
-    pids = [
-        int(entry.name)
-        for entry in Path("/proc").iterdir()
-        if entry.name.isdigit()
-        and int(entry.name) != os.getpid()
-        and _process_executable(int(entry.name)) == executable
-    ]
-
-    for pid in pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            continue
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and not _is_stopped(pid):
-            time.sleep(0.05)
-        if not _is_stopped(pid):
-            raise RuntimeError(f"server process {pid} did not stop after SIGTERM")
+    Otherwise a test client that connects before the server listens can get the
+    server's port for itself, and the server cannot start.
+    """
+    outgoing = Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()
+    while True:
+        port = random.randrange(10000, int(outgoing[0]))
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
 
 
 # Parking lots that the server loads at startup: city,lot,lat,lon,radius,price.
@@ -74,14 +54,11 @@ class ServerHarness:
         self.shm_name = f"parking-ut-{os.getpid()}-{next(_numbers)}"
 
     def __enter__(self):
-        stop_existing_server(self.binary)
         self._temporary_directory = tempfile.TemporaryDirectory(
             prefix="parking-server-ut-"
         )
         self.record_file = Path(self._temporary_directory.name) / "records.jsonl"
-        with socket.socket() as reservation:
-            reservation.bind(("127.0.0.1", 0))
-            self.port = reservation.getsockname()[1]
+        self.port = free_port()
 
         environment = os.environ.copy()
         environment["LOCAL_UT_RECORD_FILE"] = str(self.record_file)
@@ -116,10 +93,10 @@ class ServerHarness:
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
-                self._log.flush()
                 raise RuntimeError(
-                    f"server exited during startup:\n"
-                    f"{Path(self._log.name).read_text(encoding='utf-8')}"
+                    "server exited during startup:\n"
+                    + Path(self._log.name).read_text(encoding="utf-8")
+                    + self.server_log.read_text(encoding="utf-8")
                 )
             try:
                 with socket.create_connection(("127.0.0.1", self.port), timeout=0.1):
