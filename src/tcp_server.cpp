@@ -11,10 +11,11 @@
 
 #include <array>
 #include <cerrno>
-#include <cstdio>
-#include <iostream>
-#include <system_error>
+#include <cstring>
 #include <utility>
+
+#include "logger.h"
+#include "system_failure.hpp"
 
 namespace parking {
 namespace {
@@ -22,11 +23,6 @@ namespace {
 constexpr size_t kMaxClients = 1024;
 constexpr size_t kMaxEvents = 64;
 constexpr int kWaitForever = -1;
-
-[[noreturn]] void throw_errno(const char *operation)
-{
-    throw std::system_error(errno, std::generic_category(), operation);
-}
 
 UniqueFd open_listener(uint16_t port)
 {
@@ -55,14 +51,15 @@ UniqueFd open_listener(uint16_t port)
 
 }  // namespace
 
-TcpServer::TcpServer(uint16_t port, RequestHandler &handler)
-    : handler_(handler), listener_(open_listener(port)),
+TcpServer::TcpServer(uint16_t port, RequestHandler &handler, int stop_fd)
+    : handler_(handler), stop_fd_(stop_fd), listener_(open_listener(port)),
       epoll_(epoll_create1(EPOLL_CLOEXEC))
 {
     if (!epoll_.valid()) {
         throw_errno("epoll_create1");
     }
     watch(listener_.get(), EPOLLIN);
+    watch(stop_fd_, EPOLLIN);
 }
 
 void TcpServer::watch(int fd, uint32_t events)
@@ -89,6 +86,9 @@ void TcpServer::run()
         }
         for (int i = 0; i < count; i++) {
             const int fd = events[static_cast<size_t>(i)].data.fd;
+            if (fd == stop_fd_) {
+                return;
+            }
             if (fd == listener_.get()) {
                 accept_clients();
             } else {
@@ -110,14 +110,14 @@ void TcpServer::accept_clients()
                 continue;
             }
             if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                perror("accept");
+                parking_log(PARKING_LOG_ERROR, "accept failed: %s", std::strerror(errno));
             }
             return;
         }
         std::array<char, INET_ADDRSTRLEN> client_ip{};
         if (inet_ntop(AF_INET, &peer.sin_addr, client_ip.data(), client_ip.size()) ==
             nullptr) {
-            perror("inet_ntop");
+            parking_log(PARKING_LOG_ERROR, "inet_ntop failed: %s", std::strerror(errno));
             continue;
         }
         add_client(std::move(fd), client_ip.data());
@@ -127,7 +127,8 @@ void TcpServer::accept_clients()
 void TcpServer::add_client(UniqueFd fd, const std::string &client_ip)
 {
     if (clients_.size() >= kMaxClients) {
-        std::cerr << "Maximum client count reached; rejecting connection" << std::endl;
+        parking_log(PARKING_LOG_WARNING, "connection rejected, client limit reached client=%s",
+                    client_ip.c_str());
         return;
     }
     const int raw_fd = fd.get();
@@ -136,11 +137,11 @@ void TcpServer::add_client(UniqueFd fd, const std::string &client_ip)
     try {
         watch(raw_fd, client->second.wanted_events());
     } catch (const std::system_error &error) {
-        std::cerr << error.what() << std::endl;
+        parking_log(PARKING_LOG_ERROR, "%s", error.what());
         clients_.erase(client);
         return;
     }
-    std::cout << "[CONNECTED] client=" << client_ip << " fd=" << raw_fd << std::endl;
+    parking_log(PARKING_LOG_INFO, "client connected client=%s", client_ip.c_str());
 }
 
 void TcpServer::serve_client(int fd, uint32_t events)
@@ -165,10 +166,10 @@ void TcpServer::serve_client(int fd, uint32_t events)
         if (epoll_ctl(epoll_.get(), EPOLL_CTL_MOD, fd, &event) == 0) {
             return;
         }
-        perror("epoll_ctl(MOD)");
+        parking_log(PARKING_LOG_ERROR, "epoll_ctl(MOD) failed: %s", std::strerror(errno));
     }
-    std::cout << "[DISCONNECTED] client=" << client.client_ip() << " fd=" << fd
-              << std::endl;
+    parking_log(PARKING_LOG_INFO, "client disconnected client=%s",
+                client.client_ip().c_str());
     clients_.erase(entry);
 }
 

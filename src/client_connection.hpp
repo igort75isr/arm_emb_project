@@ -43,6 +43,7 @@ public:
     uint32_t wanted_events() const;
 
 private:
+    bool consume(const char *data, size_t length, RequestHandler &handler);
     bool process_lines(RequestHandler &handler);
     bool queue(const std::optional<std::string> &reply);
 
@@ -50,7 +51,8 @@ private:
     std::string client_ip_;
     std::string input_;
     std::string output_;
-    bool close_after_write_ = false;
+    bool discard_input_ = false;     /**< A request was too long. */
+    bool close_after_write_ = false; /**< The peer sends no more data. */
 };
 
 }  // namespace parking

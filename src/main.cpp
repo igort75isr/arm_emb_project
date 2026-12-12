@@ -2,53 +2,87 @@
  * @file main.cpp
  * @brief Entry point of the parking TCP server.
  */
-#include <cerrno>
+#include <unistd.h>
+
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 
+#include "config.h"
+#include "logger.h"
 #include "request_handler.hpp"
+#include "stop_signal.hpp"
 #include "tcp_server.hpp"
 
 namespace {
 
-constexpr uint16_t kDefaultPort = 5000;
-constexpr int kDecimal = 10;
-
-/** @throws std::invalid_argument when the arguments are not `[-p port]`. */
-uint16_t parse_port(int argc, char **argv)
+/**
+ * @brief Loads the CONFIG file and applies the command line.
+ * @throws std::runtime_error when the arguments or the CONFIG file are wrong.
+ */
+ParkingConfig load_settings(int argc, char **argv)
 {
-    if (argc == 1) {
-        return kDefaultPort;
+    const std::string usage =
+        std::string("Usage: ") + argv[0] + " [-c config-file] [-p port]";
+    const char *config_path = nullptr;
+    int port = 0;
+    int option;
+    while ((option = getopt(argc, argv, "c:p:")) != -1) {
+        if (option == 'c') {
+            config_path = optarg;
+        } else if (option != 'p') {
+            throw std::runtime_error(usage);
+        } else if (!parking_parse_int(optarg, 1, UINT16_MAX, &port)) {
+            throw std::runtime_error(std::string("Invalid port: ") + optarg);
+        }
     }
-    if (argc != 3 || std::strcmp(argv[1], "-p") != 0) {
-        throw std::invalid_argument(std::string("Usage: ") + argv[0] + " [-p port]");
+    if (optind != argc) {
+        throw std::runtime_error(usage);
     }
-    char *end = nullptr;
-    errno = 0;
-    const long port = std::strtol(argv[2], &end, kDecimal);
-    if (errno == ERANGE || end == argv[2] || *end != '\0' || port < 1 ||
-        port > UINT16_MAX) {
-        throw std::invalid_argument(std::string("Invalid port: ") + argv[2]);
+
+    ParkingConfig config;
+    char error[CONFIG_ERROR_SIZE];
+    if (!parking_config_load(config_path, &config, error)) {
+        throw std::runtime_error(error);
     }
-    return static_cast<uint16_t>(port);
+    if (port != 0) {
+        config.port = port;
+    }
+    return config;
 }
 
 }  // namespace
 
 int main(int argc, char **argv)
 {
+    ParkingConfig config;
     try {
-        const uint16_t port = parse_port(argc, argv);
-        parking::RequestHandler handler;
-        parking::TcpServer server(port, handler);
-        std::cout << "Parking TCP server listening on port " << port << std::endl;
-        server.run();
-    } catch (const std::exception &error) {
+        config = load_settings(argc, argv);
+    } catch (const std::runtime_error &error) {
         std::cerr << error.what() << std::endl;
         return EXIT_FAILURE;
     }
-    return EXIT_SUCCESS;
+    if (!parking_log_open("parking-server", config.log_level, config.log_dir,
+                          config.log_to_journal)) {
+        perror("open log file");
+        return EXIT_FAILURE;
+    }
+
+    int exit_code = EXIT_SUCCESS;
+    try {
+        const parking::StopSignal stop_signal;
+        parking::RequestHandler handler;
+        parking::TcpServer server(static_cast<uint16_t>(config.port), handler,
+                                  stop_signal.fd());
+        parking_log(PARKING_LOG_INFO, "server started port=%d", config.port);
+        server.run();
+        parking_log(PARKING_LOG_INFO, "server stopped");
+    } catch (const std::exception &error) {
+        parking_log(PARKING_LOG_ERROR, "server failed: %s", error.what());
+        exit_code = EXIT_FAILURE;
+    }
+    parking_log_close();
+    return exit_code;
 }

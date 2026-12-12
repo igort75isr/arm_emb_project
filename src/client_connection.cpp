@@ -9,8 +9,10 @@
 
 #include <array>
 #include <cerrno>
-#include <cstdio>
+#include <cstring>
 #include <utility>
+
+#include "logger.h"
 
 namespace parking {
 namespace {
@@ -34,15 +36,10 @@ bool ClientConnection::on_readable(RequestHandler &handler)
 {
     std::array<char, kMaxInput> buffer;
     for (;;) {
-        if (input_.size() == kMaxInput) {
-            close_after_write_ = true;
-            return queue(handler.reject_too_long(client_ip_));
-        }
         const ssize_t received =
             recv(fd_.get(), buffer.data(), kMaxInput - input_.size(), 0);
         if (received > 0) {
-            input_.append(buffer.data(), static_cast<size_t>(received));
-            if (!process_lines(handler)) {
+            if (!consume(buffer.data(), static_cast<size_t>(received), handler)) {
                 return false;
             }
         } else if (received == 0) {
@@ -51,7 +48,8 @@ bool ClientConnection::on_readable(RequestHandler &handler)
         } else if (would_block()) {
             return true;
         } else if (errno != EINTR) {
-            perror("recv");
+            parking_log(PARKING_LOG_WARNING, "recv failed client=%s: %s",
+                        client_ip_.c_str(), std::strerror(errno));
             return false;
         }
     }
@@ -67,20 +65,46 @@ bool ClientConnection::on_writable()
         } else if (sent == -1 && would_block()) {
             return true;
         } else if (sent == 0 || errno != EINTR) {
-            perror("send");
+            parking_log(PARKING_LOG_WARNING, "send failed client=%s: %s",
+                        client_ip_.c_str(), std::strerror(errno));
             return false;
         }
+    }
+    if (discard_input_ && shutdown(fd_.get(), SHUT_WR) == -1) {
+        return false;
     }
     return true;
 }
 
 uint32_t ClientConnection::wanted_events() const
 {
-    uint32_t events = EPOLLIN | EPOLLRDHUP;
+    uint32_t events = close_after_write_ ? 0U : EPOLLIN | EPOLLRDHUP;
     if (!output_.empty()) {
         events |= EPOLLOUT;
     }
     return events;
+}
+
+/**
+ * Closing a socket with unread input would discard the error reply on its way to
+ * the client. After a too-long request the rest of the input is therefore read
+ * and dropped until the client closes the connection.
+ */
+bool ClientConnection::consume(const char *data, size_t length, RequestHandler &handler)
+{
+    if (discard_input_) {
+        return true;
+    }
+    input_.append(data, length);
+    if (!process_lines(handler)) {
+        return false;
+    }
+    if (input_.size() == kMaxInput) {
+        discard_input_ = true;
+        input_.clear();
+        return queue(handler.reject_too_long(client_ip_));
+    }
+    return true;
 }
 
 bool ClientConnection::process_lines(RequestHandler &handler)

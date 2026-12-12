@@ -5,10 +5,10 @@
 #include "request_handler.hpp"
 
 #include <iomanip>
-#include <iostream>
 #include <sstream>
 
 #include "event_recorder.hpp"
+#include "logger.h"
 
 namespace parking {
 namespace {
@@ -63,7 +63,8 @@ std::optional<std::string> RequestHandler::start(const std::string &client,
     std::ostringstream position;
     position << std::fixed << std::setprecision(kCoordinateDecimals)
              << "lat=" << request.latitude << " lon=" << request.longitude;
-    std::cout << "[START] client=" << client << ' ' << position.str() << std::endl;
+    parking_log(PARKING_LOG_INFO, "parking started client=%s %s", client.c_str(),
+                position.str().c_str());
     return "OK PARKING_STARTED " + position.str() + "\n";
 }
 
@@ -81,7 +82,8 @@ std::optional<std::string> RequestHandler::end(const std::string &client)
     }
     sessions_.remove(client);
 
-    std::cout << "[END] client=" << client << " duration_sec=" << duration << std::endl;
+    parking_log(PARKING_LOG_INFO, "parking ended client=%s duration_sec=%ld",
+                client.c_str(), duration);
     return "OK PARKING_ENDED duration_sec=" + std::to_string(duration) +
            " price=UNCONFIGURED currency=UNSET\n";
 }
@@ -90,6 +92,8 @@ std::optional<std::string> RequestHandler::reject(const std::string &client,
                                                   const std::string &code,
                                                   const std::string &hint)
 {
+    parking_log(PARKING_LOG_WARNING, "request rejected client=%s code=%s", client.c_str(),
+                code.c_str());
     if (!record_error(client, code)) {
         return std::nullopt;
     }

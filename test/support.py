@@ -69,6 +69,10 @@ class ServerHarness:
 
         environment = os.environ.copy()
         environment["LOCAL_UT_RECORD_FILE"] = str(self.record_file)
+        directory = Path(self._temporary_directory.name)
+        self.server_log = directory / "log" / "parking-server.log"
+        config = directory / "parking.conf"
+        config.write_text(self.config_text(), encoding="utf-8")
         self._log = open(
             Path(self._temporary_directory.name) / "server.log",
             "w",
@@ -76,7 +80,7 @@ class ServerHarness:
         )
         try:
             self.process = subprocess.Popen(
-                [self.binary, "-p", str(self.port)],
+                [self.binary, "-c", str(config), "-p", str(self.port)],
                 env=environment,
                 stdout=self._log,
                 stderr=subprocess.STDOUT,
@@ -103,6 +107,9 @@ class ServerHarness:
             self._log.close()
             self._temporary_directory.cleanup()
             raise
+
+    def config_text(self):
+        return "data_dir = .\nlog_dir = log\nlog_to_journal = no\n"
 
     def request(self, line):
         with socket.create_connection(("127.0.0.1", self.port), timeout=2) as client:

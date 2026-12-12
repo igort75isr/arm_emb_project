@@ -21,12 +21,13 @@ public:
      * @brief Starts listening on all interfaces.
      * @param port TCP port.
      * @param handler Receiver of the requests; must outlive the server.
+     * @param stop_fd Descriptor that becomes readable when the server must stop.
      * @throws std::system_error when a socket operation fails.
      */
-    TcpServer(uint16_t port, RequestHandler &handler);
+    TcpServer(uint16_t port, RequestHandler &handler, int stop_fd);
 
     /**
-     * @brief Serves clients.
+     * @brief Serves clients until the stop descriptor becomes readable.
      * @throws std::system_error when waiting for events fails.
      */
     void run();
@@ -38,6 +39,7 @@ private:
     void serve_client(int fd, uint32_t events);
 
     RequestHandler &handler_;
+    int stop_fd_;
     UniqueFd listener_;
     UniqueFd epoll_;
     std::unordered_map<int, ClientConnection> clients_;
