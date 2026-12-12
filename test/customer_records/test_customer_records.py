@@ -121,6 +121,33 @@ class CustomerRecordsTest(unittest.TestCase):
             self.assertEqual(ids[0], ahead)
             self.assertGreater(ids[1], ahead)
 
+    def test_event_with_a_used_session_id_is_kept(self):
+        with SystemHarness() as system:
+            system.add_lot()
+            system.request(INSIDE)
+            self.wait_for_status(system, "ACTIVE")
+            used_id = system.query("SELECT session_id FROM customer_data")[0][0]
+            system.stop()
+            # As if an old copy of this file was put back.
+            (system.directory / "next_session_id").write_text(f"{used_id}\n")
+            system.start_server()
+            system.request(INSIDE, "127.0.0.2")
+            system.request(INSIDE, "127.0.0.3")
+            wait_until(
+                lambda: len(system.query("SELECT * FROM customer_data")) == 2,
+                "the event after the conflict is stored",
+            )
+            self.assertEqual(
+                system.query(
+                    "SELECT session_id, customer_id, event FROM conflicting_events"
+                ),
+                [(used_id, "127.0.0.2", "START")],
+            )
+            self.assertEqual(
+                system.query("SELECT customer_id FROM customer_data ORDER BY session_id"),
+                [("127.0.0.1",), ("127.0.0.3",)],
+            )
+
     def test_full_queue_is_reported_and_keeps_the_session(self):
         # This memory has room for only a few events.
         config = "shm_size_bytes = 4096\nmax_lots = 4\n"

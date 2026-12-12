@@ -119,6 +119,8 @@ the clock is set back. Do not delete this file while you keep the database.
 - `prices`: one row per parking lot with city, name, center, radius and price.
 - `customer_data`: one row per parking session with customer, GPS position, lot, price,
   start, end, duration, fee and status (ACTIVE, COMPLETED or INTERRUPTED).
+- `conflicting_events`: start and end events that do not match the stored session with the
+  same id. This table is normally empty. Each entry is also logged as an error.
 - `price_updates`: the result of every price change. It makes sure that each change is
   applied only once.
 

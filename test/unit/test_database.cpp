@@ -163,7 +163,7 @@ TEST(database_stores_one_row_per_session)
     CHECK(query(path, kCustomerRow) == completed);
 }
 
-TEST(database_never_changes_the_session_of_another_customer)
+TEST(database_keeps_conflicting_events)
 {
     TemporaryDirectory directory;
     const std::string path = directory.file("parking.db");
@@ -185,6 +185,21 @@ TEST(database_never_changes_the_session_of_another_customer)
     other.fee = 999;
     database.store({other});
     CHECK(query(path, kCustomerRow) == completed);
+    // The same events again, as after a crash between the commit and the queue change.
+    database.store({other, event(EventType::Start, 7), event(EventType::End, 7)});
+    CHECK(query(path, kCustomerRow) == completed);
+
+    other = event(EventType::Start, 7);
+    std::strcpy(other.customer_id, "10.0.0.3");
+    database.store({other});
+    database.store({other});
+    CHECK(query(path, "SELECT event || ' ' || customer_id || ' ' || started_at || ' ' || "
+                      "IFNULL(ended_at, '-') || ' ' || IFNULL(fee, '-') "
+                      "FROM conflicting_events ORDER BY rowid") ==
+          "END 10.0.0.2 2001-09-09T01:46:40.000Z 2001-09-09T01:48:45.000Z 75;"
+          "END 10.0.0.1 2001-09-09T01:46:41.000Z 2001-09-09T01:48:45.000Z 75;"
+          "END 10.0.0.1 2001-09-09T01:46:40.000Z 2001-09-09T01:48:45.000Z 999;"
+          "START 10.0.0.3 2001-09-09T01:46:40.000Z - -;");
 }
 
 TEST(database_interrupts_only_old_active_sessions)

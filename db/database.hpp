@@ -53,7 +53,9 @@ public:
      * @brief Stores events in one transaction.
      *
      * Storing an event again changes nothing. An end event never changes a completed
-     * session or a session of another customer; such a conflict is logged.
+     * session or a session of another customer. An event that conflicts with a stored
+     * session is logged and kept in the table conflicting_events, so it is not lost and
+     * does not hold up the events after it.
      */
     void store(const std::vector<ParkingEvent> &events);
 
@@ -70,6 +72,7 @@ private:
     };
 
     void store_event(const ParkingEvent &event);
+    void keep_conflicting_event(const ParkingEvent &event);
 
     /** @return The reason why the change is not possible, or an empty text. */
     std::string change_lot(const PriceUpdate &update, int max_lots);

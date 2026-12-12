@@ -44,6 +44,26 @@ CREATE TABLE IF NOT EXISTS customer_data (
                      CHECK (status IN ('ACTIVE', 'COMPLETED', 'INTERRUPTED'))
 );
 CREATE INDEX IF NOT EXISTS customer_data_status ON customer_data (status);
+CREATE TABLE IF NOT EXISTS conflicting_events (
+    session_id       INTEGER NOT NULL,
+    event            TEXT    NOT NULL CHECK (event IN ('START', 'END')),
+    customer_id      TEXT    NOT NULL,
+    latitude         REAL    NOT NULL,
+    longitude        REAL    NOT NULL,
+    city             TEXT    NOT NULL,
+    lot_name         TEXT    NOT NULL,
+    price_per_minute INTEGER NOT NULL,
+    started_at       TEXT    NOT NULL,
+    ended_at         TEXT,
+    duration_sec     INTEGER,
+    fee              INTEGER,
+    received_at      TEXT    NOT NULL
+);
+-- The same event can arrive again after a crash. NULL values never count as equal.
+CREATE UNIQUE INDEX IF NOT EXISTS conflicting_events_once ON conflicting_events (
+    session_id, event, customer_id, started_at, IFNULL(ended_at, ''),
+    IFNULL(duration_sec, 0), IFNULL(fee, 0)
+);
 CREATE TABLE IF NOT EXISTS price_updates (
     seq          INTEGER PRIMARY KEY,
     operation    TEXT    NOT NULL,
@@ -250,15 +270,50 @@ void Database::store_event(const ParkingEvent &event)
         .bind(std::string(ended ? "COMPLETED" : "ACTIVE"))
         .step();
 
-    if (!Statement(connection_.get(), "SELECT 1 FROM customer_data WHERE session_id = ? "
-                                      "AND customer_id = ? AND started_at = ?")
-             .bind(event.session_id)
-             .bind(customer)
-             .bind(started_at)
-             .step()) {
+    const bool stored =
+        Statement(connection_.get(),
+                  "SELECT 1 FROM customer_data WHERE session_id = ? AND customer_id = ? "
+                  "AND started_at = ? AND (? = 0 OR (ended_at = ? AND duration_sec = ? "
+                  "AND fee = ?))")
+            .bind(event.session_id)
+            .bind(customer)
+            .bind(started_at)
+            .bind(int64_t{ended})
+            .bind(utc_text(event.ended_at_ms))
+            .bind(event.duration_sec)
+            .bind(event.fee)
+            .step();
+    if (!stored) {
+        keep_conflicting_event(event);
+    }
+}
+
+void Database::keep_conflicting_event(const ParkingEvent &event)
+{
+    const bool ended = event.type == EventType::End;
+    Statement(connection_.get(),
+              "INSERT INTO conflicting_events (session_id, event, customer_id, latitude, "
+              "longitude, city, lot_name, price_per_minute, started_at, ended_at, "
+              "duration_sec, fee, received_at) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")
+        .bind(event.session_id)
+        .bind(std::string(ended ? "END" : "START"))
+        .bind(std::string(event.customer_id))
+        .bind(event.latitude)
+        .bind(event.longitude)
+        .bind(std::string(event.city))
+        .bind(std::string(event.lot_name))
+        .bind(event.price_per_minute)
+        .bind(utc_text(event.started_at_ms))
+        .bind(when(ended, utc_text(event.ended_at_ms)))
+        .bind(when(ended, event.duration_sec))
+        .bind(when(ended, event.fee))
+        .bind(utc_text(parking_now_ms()))
+        .step();
+    if (sqlite3_changes(connection_.get()) > 0) {
         parking_log(PARKING_LOG_ERROR,
-                    "parking event not stored, session id belongs to another session "
-                    "session=%lld client=%s",
+                    "parking event conflicts with a stored session, kept in table "
+                    "conflicting_events session=%lld client=%s",
                     static_cast<long long>(event.session_id), event.customer_id);
     }
 }
