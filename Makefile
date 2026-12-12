@@ -2,7 +2,7 @@ BOARD ?= local
 LOCAL_UT ?= 0
 TARGET_NAME := parking-server
 SRC_DIR := src
-CPPFLAGS ?= -Iinclude
+CPPFLAGS ?= -Icommon -Isrc
 
 ifeq ($(LOCAL_UT),1)
 ifneq ($(BOARD),local)
@@ -13,11 +13,11 @@ CPPFLAGS += -DLOCAL_UT
 endif
 
 ifeq ($(BOARD),local)
-CC = gcc
+CXX = g++
 BOARD_CFLAGS =
 else ifeq ($(BOARD),beaglebone)
 CROSS_COMPILE ?= arm-linux-gnueabihf-
-CC = $(CROSS_COMPILE)gcc
+CXX = $(CROSS_COMPILE)g++
 BOARD_CFLAGS ?= -mcpu=cortex-a8 -mfpu=vfpv3-d16 -mfloat-abi=hard
 else
 $(error Unsupported BOARD '$(BOARD)'; choose BOARD=local or BOARD=beaglebone)
@@ -25,11 +25,11 @@ endif
 
 BUILD_DIR := build/$(BOARD)$(UT_BUILD_SUFFIX)
 TARGET := $(BUILD_DIR)/$(TARGET_NAME)
-SOURCES := $(SRC_DIR)/tcp_server.c
-OBJECTS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/obj/%.o,$(SOURCES))
+SOURCES := $(wildcard $(SRC_DIR)/*.cpp)
+OBJECTS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/obj/%.o,$(SOURCES))
 DEPS := $(OBJECTS:.o=.d)
 
-CFLAGS ?= -Wall -Wextra -Wpedantic -std=c11 -O2
+CXXFLAGS ?= -Wall -Wextra -Werror -Wpedantic -std=c++17 -O2
 LDFLAGS ?=
 LDLIBS ?= -lm
 
@@ -49,11 +49,11 @@ ut:
 		python3 -m unittest discover -s test -p 'test_*.py' -v
 
 $(TARGET): $(OBJECTS) | $(BUILD_DIR)
-	$(CC) $(LDFLAGS) $(OBJECTS) $(LDLIBS) -o $@
+	$(CXX) $(LDFLAGS) $(OBJECTS) $(LDLIBS) -o $@
 
-$(BUILD_DIR)/obj/%.o: $(SRC_DIR)/%.c
+$(BUILD_DIR)/obj/%.o: $(SRC_DIR)/%.cpp
 	mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(BOARD_CFLAGS) -MMD -MP -c $< -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(BOARD_CFLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD_DIR):
 	mkdir -p $@
