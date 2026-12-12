@@ -1,6 +1,6 @@
 # C and C++ unit tests.
 TARGET_NAME := unit-tests
-SOURCES := $(wildcard *.cpp)
+SOURCES := $(wildcard *.cpp) ../../src/pricing.cpp
 CPPFLAGS += -I../../src
 include ../../mk/common.mk
 
