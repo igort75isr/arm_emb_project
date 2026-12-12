@@ -5,7 +5,8 @@
  * It holds the current parking lots, written by the database, and a queue of
  * parking events, written by the server. One process-shared mutex protects both.
  * The mutex is robust: when a process dies while holding it, the other process
- * can continue.
+ * can continue. Every change becomes visible with one single write after the new data is
+ * complete, so a process that dies halfway leaves the previous state.
  *
  * The server owns the memory: it creates it at startup and removes it at shutdown.
  * Events that the database did not read stay in the memory, and the next server
@@ -90,7 +91,7 @@ private:
     SharedMemory(std::string name, UniqueFd fd, size_t size);
     bool is_valid() const;
     void initialize(uint32_t max_lots, uint32_t event_capacity);
-    ParkingLot *lots() const;
+    ParkingLot *lot_table(uint32_t index) const;
     ParkingEvent *event_slots() const;
 
     std::string name_;

@@ -22,7 +22,9 @@ namespace parking {
 namespace {
 
 /** Marks memory that is ready for use; changes with the layout. */
-constexpr uint32_t kMagic = 0x50524B31;
+constexpr uint32_t kMagic = 0x50524B32;
+/** One table is in use while the other is filled. */
+constexpr uint32_t kLotTables = 2;
 constexpr mode_t kAccessMode = 0600;
 
 void check_pthread(int result, const char *operation)
@@ -50,9 +52,12 @@ struct SharedMemory::Header {
     std::atomic<int32_t> database_pid;
     std::atomic<int64_t> server_start_id;
     pthread_mutex_t mutex;
-    uint32_t lot_count;
-    uint32_t first_event;
-    uint32_t event_count;
+    /** Number of set_lots() calls. The table in use is this number % kLotTables. */
+    std::atomic<uint32_t> lots_version;
+    uint32_t lot_count[kLotTables];
+    /** Events ever added and removed. The difference is the number of queued events. */
+    std::atomic<uint64_t> events_added;
+    std::atomic<uint64_t> events_removed;
 };
 
 /** Holds the process-shared mutex for one scope. */
@@ -95,7 +100,7 @@ SharedMemory::SharedMemory(std::string name, UniqueFd fd, size_t size)
 
 SharedMemory SharedMemory::create(const std::string &name, size_t size, uint32_t max_lots)
 {
-    const size_t fixed_size = sizeof(Header) + max_lots * sizeof(ParkingLot);
+    const size_t fixed_size = sizeof(Header) + kLotTables * max_lots * sizeof(ParkingLot);
     if (size < fixed_size + sizeof(ParkingEvent)) {
         throw std::runtime_error("shm_size_bytes is too small for max_lots");
     }
@@ -176,14 +181,14 @@ void SharedMemory::initialize(uint32_t max_lots, uint32_t event_capacity)
     header->magic.store(kMagic, std::memory_order_release);
 }
 
-ParkingLot *SharedMemory::lots() const
+ParkingLot *SharedMemory::lot_table(uint32_t index) const
 {
-    return reinterpret_cast<ParkingLot *>(header_.get() + 1);
+    return reinterpret_cast<ParkingLot *>(header_.get() + 1) + index * header_->max_lots;
 }
 
 ParkingEvent *SharedMemory::event_slots() const
 {
-    return reinterpret_cast<ParkingEvent *>(lots() + header_->max_lots);
+    return reinterpret_cast<ParkingEvent *>(lot_table(kLotTables));
 }
 
 bool SharedMemory::is_current() const
@@ -210,37 +215,40 @@ void SharedMemory::set_lots(const std::vector<ParkingLot> &lots)
                     lots.size() - count);
     }
     const Lock lock(*header_);
-    std::copy_n(lots.begin(), count, this->lots());
-    header_->lot_count = static_cast<uint32_t>(count);
+    const uint32_t version = header_->lots_version + 1;
+    const uint32_t table = version % kLotTables;
+    std::copy_n(lots.begin(), count, lot_table(table));
+    header_->lot_count[table] = static_cast<uint32_t>(count);
+    header_->lots_version = version;
 }
 
 void SharedMemory::with_lots(
     const std::function<void(const ParkingLot *, size_t)> &visitor) const
 {
     const Lock lock(*header_);
-    visitor(lots(), header_->lot_count);
+    const uint32_t table = header_->lots_version % kLotTables;
+    visitor(lot_table(table), header_->lot_count[table]);
 }
 
 bool SharedMemory::push(const ParkingEvent &event)
 {
     const Lock lock(*header_);
-    if (header_->event_count == header_->event_capacity) {
+    const uint64_t added = header_->events_added;
+    if (added - header_->events_removed == header_->event_capacity) {
         return false;
     }
-    event_slots()[(header_->first_event + header_->event_count) %
-                  header_->event_capacity] = event;
-    header_->event_count++;
+    event_slots()[added % header_->event_capacity] = event;
+    header_->events_added = added + 1;
     return true;
 }
 
 std::vector<ParkingEvent> SharedMemory::events() const
 {
     const Lock lock(*header_);
+    const uint64_t added = header_->events_added;
     std::vector<ParkingEvent> result;
-    result.reserve(header_->event_count);
-    for (uint32_t i = 0; i < header_->event_count; i++) {
-        result.push_back(
-            event_slots()[(header_->first_event + i) % header_->event_capacity]);
+    for (uint64_t i = header_->events_removed; i != added; i++) {
+        result.push_back(event_slots()[i % header_->event_capacity]);
     }
     return result;
 }
@@ -248,16 +256,15 @@ std::vector<ParkingEvent> SharedMemory::events() const
 void SharedMemory::pop(size_t count)
 {
     const Lock lock(*header_);
-    const auto removed =
-        static_cast<uint32_t>(std::min<size_t>(count, header_->event_count));
-    header_->first_event = (header_->first_event + removed) % header_->event_capacity;
-    header_->event_count -= removed;
+    const uint64_t removed = header_->events_removed;
+    header_->events_removed =
+        removed + std::min<uint64_t>(count, header_->events_added - removed);
 }
 
 size_t SharedMemory::event_count() const
 {
     const Lock lock(*header_);
-    return header_->event_count;
+    return static_cast<size_t>(header_->events_added - header_->events_removed);
 }
 
 void SharedMemory::set_server_start_id(int64_t id)

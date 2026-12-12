@@ -1,7 +1,10 @@
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <csignal>
 #include <cstring>
+#include <functional>
 
 #include "check.hpp"
 #include "pid_file.h"
@@ -43,6 +46,30 @@ size_t lot_count(const SharedMemory &memory)
     size_t result = 0;
     memory.with_lots([&](const ParkingLot *, size_t count) { result = count; });
     return result;
+}
+
+/** Runs @p action in a child process and requires that a signal ends it. */
+void die_during(const std::function<void()> &action)
+{
+    const pid_t child = fork();
+    if (child == 0) {
+        signal(SIGSEGV, SIG_DFL);
+        signal(SIGBUS, SIG_DFL);
+        action();
+        _exit(0);
+    }
+    int status = 0;
+    CHECK(child > 0 && waitpid(child, &status, 0) == child);
+    CHECK(WIFSIGNALED(status));
+}
+
+/** Makes one whole page inside the object unreadable, so copying it fails halfway. */
+void block_page_inside(const void *begin, size_t size)
+{
+    const auto page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
+    const uintptr_t address =
+        (reinterpret_cast<uintptr_t>(begin) + size / 2) / page * page;
+    mprotect(reinterpret_cast<void *>(address), page, PROT_NONE);
 }
 
 }  // namespace
@@ -133,6 +160,49 @@ TEST(memory_stays_usable_when_a_process_dies_with_the_lock)
     CHECK(child > 0 && waitpid(child, nullptr, 0) == child);
     CHECK(memory.push(event(1)));
     CHECK(memory.event_count() == 1);
+}
+
+TEST(lots_stay_complete_when_a_process_dies_while_replacing_them)
+{
+    constexpr uint32_t kManyLots = 200;
+    const MemoryName name;
+    SharedMemory memory = SharedMemory::create(name, 1 << 20, kManyLots);
+    ParkingLot old_lot{};
+    old_lot.price_per_minute = 1;
+    memory.set_lots(std::vector<ParkingLot>(3, old_lot));
+
+    die_during([&] {
+        ParkingLot new_lot{};
+        new_lot.price_per_minute = 2;
+        const std::vector<ParkingLot> lots(kManyLots, new_lot);
+        block_page_inside(lots.data(), lots.size() * sizeof(ParkingLot));
+        memory.set_lots(lots);
+    });
+
+    int64_t total = 0;
+    memory.with_lots([&](const ParkingLot *lots, size_t count) {
+        for (size_t i = 0; i < count; i++) {
+            total += lots[i].price_per_minute;
+        }
+    });
+    CHECK(lot_count(memory) == 3 && total == 3);
+    memory.set_lots(std::vector<ParkingLot>(2, old_lot));
+    CHECK(lot_count(memory) == 2);
+}
+
+TEST(event_queue_stays_complete_when_a_process_dies_while_adding)
+{
+    const MemoryName name;
+    SharedMemory memory = SharedMemory::create(name, kSize, kMaxLots);
+    CHECK(memory.push(event(1)));
+    die_during([&] {
+        void *page = mmap(nullptr, sizeof(ParkingEvent), PROT_NONE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        memory.push(*static_cast<const ParkingEvent *>(page));
+    });
+    CHECK(memory.push(event(2)));
+    const auto events = memory.events();
+    CHECK(events.size() == 2 && events[0].session_id == 1 && events[1].session_id == 2);
 }
 
 TEST(memory_must_have_room_for_an_event)
