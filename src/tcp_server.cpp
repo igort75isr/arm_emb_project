@@ -23,6 +23,7 @@ namespace {
 constexpr size_t kMaxClients = 1024;
 constexpr size_t kMaxEvents = 64;
 constexpr int kWaitForever = -1;
+constexpr int kRejectedClientCheckMs = 100;
 
 UniqueFd open_listener(uint16_t port)
 {
@@ -77,7 +78,7 @@ void TcpServer::run()
     std::array<epoll_event, kMaxEvents> events;
     for (;;) {
         const int count = epoll_wait(epoll_.get(), events.data(),
-                                     static_cast<int>(events.size()), kWaitForever);
+                                     static_cast<int>(events.size()), wait_time_ms());
         if (count == -1) {
             if (errno == EINTR) {
                 continue;
@@ -95,7 +96,33 @@ void TcpServer::run()
                 serve_client(fd, events[static_cast<size_t>(i)].events);
             }
         }
+        close_rejected_clients();
     }
+}
+
+int TcpServer::wait_time_ms() const
+{
+    return rejected_clients_.empty() ? kWaitForever : kRejectedClientCheckMs;
+}
+
+void TcpServer::close_rejected_clients()
+{
+    const auto now = std::chrono::steady_clock::now();
+    const std::set<int> candidates = rejected_clients_;
+    for (const int fd : candidates) {
+        if (clients_.at(fd).close_deadline() <= now) {
+            close_client(fd);
+        }
+    }
+}
+
+void TcpServer::close_client(int fd)
+{
+    const auto entry = clients_.find(fd);
+    parking_log(PARKING_LOG_INFO, "client disconnected client=%s",
+                entry->second.client_ip().c_str());
+    rejected_clients_.erase(fd);
+    clients_.erase(entry);
 }
 
 void TcpServer::accept_clients()
@@ -159,6 +186,9 @@ void TcpServer::serve_client(int fd, uint32_t events)
     if (keep && (events & EPOLLOUT) != 0) {
         keep = client.on_writable();
     }
+    if (keep && client.close_deadline()) {
+        rejected_clients_.insert(fd);
+    }
     if (keep && !client.finished()) {
         epoll_event event{};
         event.events = client.wanted_events();
@@ -168,9 +198,7 @@ void TcpServer::serve_client(int fd, uint32_t events)
         }
         parking_log(PARKING_LOG_ERROR, "epoll_ctl(MOD) failed: %s", std::strerror(errno));
     }
-    parking_log(PARKING_LOG_INFO, "client disconnected client=%s",
-                client.client_ip().c_str());
-    clients_.erase(entry);
+    close_client(fd);
 }
 
 }  // namespace parking

@@ -19,6 +19,8 @@ namespace {
 
 constexpr size_t kMaxInput = 2047;
 constexpr size_t kMaxOutput = 4096;
+/** How long a client with a too-long request may keep its connection. */
+constexpr std::chrono::seconds kRejectedClientTimeout{2};
 
 bool would_block()
 {
@@ -41,6 +43,10 @@ bool ClientConnection::on_readable(RequestHandler &handler)
         if (received > 0) {
             if (!consume(buffer.data(), static_cast<size_t>(received), handler)) {
                 return false;
+            }
+            if (close_deadline_) {
+                // A client that never stops sending must not block the others.
+                return true;
             }
         } else if (received == 0) {
             close_after_write_ = true;
@@ -70,7 +76,7 @@ bool ClientConnection::on_writable()
             return false;
         }
     }
-    if (discard_input_ && shutdown(fd_.get(), SHUT_WR) == -1) {
+    if (close_deadline_ && shutdown(fd_.get(), SHUT_WR) == -1) {
         return false;
     }
     return true;
@@ -88,11 +94,11 @@ uint32_t ClientConnection::wanted_events() const
 /**
  * Closing a socket with unread input would discard the error reply on its way to
  * the client. After a too-long request the rest of the input is therefore read
- * and dropped until the client closes the connection.
+ * and dropped until the client closes the connection or the deadline passes.
  */
 bool ClientConnection::consume(const char *data, size_t length, RequestHandler &handler)
 {
-    if (discard_input_) {
+    if (close_deadline_) {
         return true;
     }
     input_.append(data, length);
@@ -100,7 +106,7 @@ bool ClientConnection::consume(const char *data, size_t length, RequestHandler &
         return false;
     }
     if (input_.size() == kMaxInput) {
-        discard_input_ = true;
+        close_deadline_ = std::chrono::steady_clock::now() + kRejectedClientTimeout;
         input_.clear();
         return queue(handler.reject_too_long(client_ip_));
     }

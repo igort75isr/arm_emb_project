@@ -6,6 +6,7 @@
 #define PARKING_TCP_SERVER_HPP
 
 #include <cstdint>
+#include <set>
 #include <unordered_map>
 
 #include "client_connection.hpp"
@@ -37,12 +38,16 @@ private:
     void accept_clients();
     void add_client(UniqueFd fd, const std::string &client_ip);
     void serve_client(int fd, uint32_t events);
+    void close_client(int fd);
+    void close_rejected_clients();
+    int wait_time_ms() const;
 
     RequestHandler &handler_;
     int stop_fd_;
     UniqueFd listener_;
     UniqueFd epoll_;
     std::unordered_map<int, ClientConnection> clients_;
+    std::set<int> rejected_clients_; /**< Clients with a close deadline. */
 };
 
 }  // namespace parking

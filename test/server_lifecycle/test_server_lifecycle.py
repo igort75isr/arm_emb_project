@@ -1,8 +1,9 @@
 import signal
 import socket
+import threading
 import unittest
 
-from test.support import ServerHarness
+from test.support import ServerHarness, wait_until
 
 
 class ServerLifecycleTest(unittest.TestCase):
@@ -33,6 +34,39 @@ class ServerLifecycleTest(unittest.TestCase):
                     while chunk := client.recv(1024):
                         reply += chunk
                 self.assertEqual(reply, b"ERROR REQUEST_TOO_LONG\n")
+
+    def test_too_long_request_does_not_hold_the_connection(self):
+        with ServerHarness() as server:
+            with socket.create_connection(("127.0.0.1", server.port), 2) as client:
+                client.sendall(b"X" * 3000)
+                # The client never closes and ignores the reply.
+                wait_until(
+                    lambda: server.server_log.read_text().count("client disconnected") > 1,
+                    "server closes the connection",
+                )
+
+    def test_endless_request_does_not_block_other_clients(self):
+        with ServerHarness() as server:
+            stop = threading.Event()
+
+            def flood():
+                with socket.create_connection(("127.0.0.1", server.port), 2) as client:
+                    try:
+                        while not stop.is_set():
+                            client.sendall(b"X" * 65536)
+                    except OSError:
+                        pass  # The server closed the connection.
+
+            sender = threading.Thread(target=flood)
+            sender.start()
+            try:
+                for _ in range(20):
+                    self.assertEqual(server.request("END"), "ERROR NO_ACTIVE_PARKING\n")
+                sender.join(timeout=5)
+                self.assertFalse(sender.is_alive())
+            finally:
+                stop.set()
+                sender.join()
 
 
 if __name__ == "__main__":

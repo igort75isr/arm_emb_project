@@ -5,7 +5,9 @@
 #ifndef PARKING_CLIENT_CONNECTION_HPP
 #define PARKING_CLIENT_CONNECTION_HPP
 
+#include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "request_handler.hpp"
@@ -39,6 +41,18 @@ public:
     /** @return true when the peer finished and all replies were sent. */
     bool finished() const { return close_after_write_ && output_.empty(); }
 
+    /**
+     * @brief Tells when a connection with a too-long request must be closed.
+     *
+     * Until then the client can read the error reply and close the connection itself.
+     *
+     * @return No value for a connection without a too-long request.
+     */
+    std::optional<std::chrono::steady_clock::time_point> close_deadline() const
+    {
+        return close_deadline_;
+    }
+
     /** @return The epoll events this connection waits for. */
     uint32_t wanted_events() const;
 
@@ -51,7 +65,8 @@ private:
     std::string client_ip_;
     std::string input_;
     std::string output_;
-    bool discard_input_ = false;     /**< A request was too long. */
+    /** Set when a request was too long; further input is dropped. */
+    std::optional<std::chrono::steady_clock::time_point> close_deadline_;
     bool close_after_write_ = false; /**< The peer sends no more data. */
 };
 
