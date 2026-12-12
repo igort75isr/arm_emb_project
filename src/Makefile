@@ -4,4 +4,4 @@ SOURCES := $(wildcard *.cpp)
 include ../mk/common.mk
 
 $(TARGET): $(OBJECTS) $(COMMON_LIBRARY)
-	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
+	$(LINK_PROGRAM)

@@ -174,10 +174,38 @@ make ut
 This runs the C and C++ unit tests in `test/unit` and the Python tests, which start the
 real programs with temporary files and separate shared memory.
 
-## BeagleBone build
+## Build for the laptop and the BeagleBone
 
-`make beaglebone` cross-compiles only the server and needs
-`g++-arm-linux-gnueabihf`. The output is `build/beaglebone/parking-server`.
+| Command | Result |
+| --- | --- |
+| `make` | Programs for this computer in `build/local` |
+| `make beaglebone` | Programs for the BeagleBone in `build/beaglebone` |
+
+Both commands build all three programs. The BeagleBone build runs on the laptop and
+needs the ARM compiler and the SQLite source, which have to be installed once:
+
+```sh
+sudo apt install g++-arm-linux-gnueabihf
+./scripts/get-sqlite.sh
+```
+
+The BeagleBone programs are linked statically, so they do not depend on library
+versions on the board. Their default CONFIG file is
+`/opt/parking/config/parking.conf`. Copy the files to these folders on the board:
+
+| On the laptop | On the board |
+| --- | --- |
+| `build/beaglebone/parking-server`, `parking-db`, `parking-price-updater` | `/opt/parking/bin/` |
+| `config/parking.conf` | `/opt/parking/config/` |
+
+The programs create `/opt/parking/var` for their data, so their user needs write
+access to `/opt/parking`.
+
+You can also copy the project to the board and run `make` there. It then builds for
+the board itself, as on the laptop.
+
+`CROSS_COMPILE`, `BOARD_CFLAGS`, `SQLITE_DIR` and `CONFIG_PATH` can be set on the
+command line, for example `make beaglebone CONFIG_PATH=/etc/parking/parking.conf`.
 
 ## Code documentation
 

@@ -1,5 +1,8 @@
 # Builds every part of the parking system. Each part has its own Makefile.
 PARTS := common src db price_updater
+ifeq ($(BOARD),beaglebone)
+PARTS := third_party $(PARTS)
+endif
 
 .PHONY: all local beaglebone ut clean
 
@@ -9,9 +12,8 @@ all:
 local:
 	$(MAKE) BOARD=local
 
-# The BeagleBone build has only the server.
 beaglebone:
-	$(MAKE) BOARD=beaglebone PARTS="common src"
+	$(MAKE) BOARD=beaglebone
 
 UT_DIR := $(CURDIR)/build/local-ut
 
