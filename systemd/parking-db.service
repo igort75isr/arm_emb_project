@@ -1,0 +1,11 @@
+# Template: scripts/start.sh replaces @ROOT@ with the project folder.
+[Unit]
+Description=Parking system database
+
+[Service]
+ExecStart="@ROOT@/build/local/parking-db" -c "@ROOT@/config/parking.conf"
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

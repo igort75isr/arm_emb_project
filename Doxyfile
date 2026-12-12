@@ -1,0 +1,11 @@
+# Run "doxygen" in this folder; the result is build/doc/html/index.html.
+PROJECT_NAME           = "Parking system"
+OUTPUT_DIRECTORY       = build/doc
+INPUT                  = README.md common src db price_updater
+FILE_PATTERNS          = *.h *.hpp *.c *.cpp *.md
+USE_MDFILE_AS_MAINPAGE = README.md
+EXTRACT_ALL            = YES
+EXTRACT_STATIC         = YES
+GENERATE_LATEX         = NO
+WARN_IF_UNDOCUMENTED   = NO
+CREATE_SUBDIRS         = NO

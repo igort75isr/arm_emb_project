@@ -1,0 +1,13 @@
+# Template: scripts/start.sh replaces @ROOT@ with the project folder.
+[Unit]
+Description=Parking system TCP server
+# The server stops first, so the database can still store its last events.
+Wants=parking-db.service
+After=parking-db.service
+
+[Service]
+ExecStart="@ROOT@/build/local/parking-server" -c "@ROOT@/config/parking.conf"
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
